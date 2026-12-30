@@ -1,0 +1,10 @@
+# Generated for jaspBFFNg (NEO R NG SDK)
+
+export(MODULE)
+export(bffANOVA)
+export(bffChi2)
+export(bffIndependentSamplesTTest)
+export(bffIndependentSamplesZTest)
+export(bffOneSampleTTest)
+export(bffOneSampleZTest)
+importFrom(jaspNg,"%jasp%")
