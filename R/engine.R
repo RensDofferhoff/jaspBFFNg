@@ -14,43 +14,17 @@
   "Statistics & Probability Letters, 219, 110330."
 )
 
-.bff_effect_size_name <- function(test_kind) {
-  switch(
-    test_kind,
-    OSZT  = "Cohen's d",
-    ISZT  = "Cohen's d",
-    OSTT  = "Cohen's d",
-    ISTT  = "Cohen's d",
-    ANOVA = "Cohen's f",
-    Chi2  = "Cohen's w",
-    stop(sprintf("Unsupported test kind: '%s'.", test_kind), call. = FALSE)
-  )
-}
+.BFF_TEST_META <- list(
+  OSZT  = list(title = "One Sample Z-Test",          effect_size = "Cohen's d", directional = TRUE),
+  ISZT  = list(title = "Independent Samples Z-Test", effect_size = "Cohen's d", directional = TRUE),
+  OSTT  = list(title = "One Sample T-Test",          effect_size = "Cohen's d", directional = TRUE),
+  ISTT  = list(title = "Independent Samples T-Test", effect_size = "Cohen's d", directional = TRUE),
+  ANOVA = list(title = "ANOVA",                      effect_size = "Cohen's f", directional = FALSE),
+  Chi2  = list(title = "Chi\u00b2 Test",             effect_size = "Cohen's w", directional = FALSE)
+)
 
 .bff_alt_to_r <- function(alt_qml) {
-  switch(
-    alt_qml,
-    equal   = "two.sided",
-    greater = "greater",
-    less    = "less",
-    "two.sided"
-  )
-}
-
-.bff_alt_to_hyp <- function(alt_qml) {
-  switch(
-    alt_qml,
-    equal   = "two-sided",
-    greater = "greater",
-    less    = "less",
-    "two-sided"
-  )
-}
-
-.bff_with_null_device <- function(expr) {
-  grDevices::pdf(NULL)
-  on.exit(grDevices::dev.off(), add = TRUE)
-  force(expr)
+  switch(jaspBayesNg::jb_normalize_hypothesis(alt_qml), greater = "greater", less = "less", "two.sided")
 }
 
 .bff_validate_study_params <- function(test_kind, stat, n_or_n1, n2_or_df1, df2, r,
@@ -58,10 +32,8 @@
   if (!is.finite(r) || r < 1.0) {
     stop("Prior dispersion r must be finite and at least 1.", call. = FALSE)
   }
-  if (!is.null(omega_value)) {
-    if (!is.finite(omega_value) || omega_value <= 0.0) {
-      stop("Prior mode value must be finite and strictly positive.", call. = FALSE)
-    }
+  if (!is.null(omega_value) && (!is.finite(omega_value) || omega_value <= 0.0)) {
+    stop("Prior mode value must be finite and strictly positive.", call. = FALSE)
   }
   if (!is.finite(stat)) {
     stop("Test statistic must be finite.", call. = FALSE)
@@ -79,28 +51,14 @@
       stop("Degrees of freedom must be greater than 1 (total sample size n1 + n2 must be greater than 3).", call. = FALSE)
     }
   } else if (identical(test_kind, "ANOVA")) {
-    if (stat < 0.0) {
-      stop("F-statistic must be finite and non-negative.", call. = FALSE)
-    }
-    if (!is.finite(n_or_n1) || n_or_n1 < 1.0) {
-      stop("Sample size must be finite and at least 1.", call. = FALSE)
-    }
-    if (!is.finite(n2_or_df1) || n2_or_df1 < 1.0) {
-      stop("Numerator degrees of freedom (df1) must be finite and at least 1.", call. = FALSE)
-    }
-    if (!is.finite(df2) || df2 < 1.0) {
-      stop("Denominator degrees of freedom (df2) must be finite and at least 1.", call. = FALSE)
-    }
+    if (stat < 0.0) stop("F-statistic must be finite and non-negative.", call. = FALSE)
+    if (!is.finite(n_or_n1) || n_or_n1 < 1.0) stop("Sample size must be finite and at least 1.", call. = FALSE)
+    if (!is.finite(n2_or_df1) || n2_or_df1 < 1.0) stop("Numerator degrees of freedom (df1) must be finite and at least 1.", call. = FALSE)
+    if (!is.finite(df2) || df2 < 1.0) stop("Denominator degrees of freedom (df2) must be finite and at least 1.", call. = FALSE)
   } else if (identical(test_kind, "Chi2")) {
-    if (stat < 0.0) {
-      stop("Chi\u00b2 statistic must be finite and non-negative.", call. = FALSE)
-    }
-    if (!is.finite(n_or_n1) || n_or_n1 < 1.0) {
-      stop("Sample size must be finite and at least 1.", call. = FALSE)
-    }
-    if (!is.finite(n2_or_df1) || n2_or_df1 < 1.0) {
-      stop("Degrees of freedom must be finite and at least 1.", call. = FALSE)
-    }
+    if (stat < 0.0) stop("Chi\u00b2 statistic must be finite and non-negative.", call. = FALSE)
+    if (!is.finite(n_or_n1) || n_or_n1 < 1.0) stop("Sample size must be finite and at least 1.", call. = FALSE)
+    if (!is.finite(n2_or_df1) || n2_or_df1 < 1.0) stop("Degrees of freedom must be finite and at least 1.", call. = FALSE)
   } else {
     stop(sprintf("Unsupported test kind: '%s'.", test_kind), call. = FALSE)
   }
@@ -113,67 +71,21 @@
 
   captured_warnings <- character(0)
   fit <- withCallingHandlers(
-    {
-      if (identical(test_kind, "OSZT")) {
-        BFF::z_test_BFF(
-          z_stat      = stat,
-          n           = n_or_n1,
-          one_sample  = TRUE,
-          alternative = alternative,
-          omega       = omega,
-          r           = r
-        )
-      } else if (identical(test_kind, "ISZT")) {
-        BFF::z_test_BFF(
-          z_stat      = stat,
-          n1          = n_or_n1,
-          n2          = n2_or_df1,
-          one_sample  = FALSE,
-          alternative = alternative,
-          omega       = omega,
-          r           = r
-        )
-      } else if (identical(test_kind, "OSTT")) {
-        BFF::t_test_BFF(
-          t_stat      = stat,
-          n           = n_or_n1,
-          one_sample  = TRUE,
-          alternative = alternative,
-          omega       = omega,
-          r           = r
-        )
-      } else if (identical(test_kind, "ISTT")) {
-        BFF::t_test_BFF(
-          t_stat      = stat,
-          n1          = n_or_n1,
-          n2          = n2_or_df1,
-          one_sample  = FALSE,
-          alternative = alternative,
-          omega       = omega,
-          r           = r
-        )
-      } else if (identical(test_kind, "ANOVA")) {
+    jaspNg::jasp_with_sandbox_guards(
+      switch(
+        test_kind,
+        OSZT  = BFF::z_test_BFF(z_stat = stat, n = n_or_n1, one_sample = TRUE, alternative = alternative, omega = omega, r = r),
+        ISZT  = BFF::z_test_BFF(z_stat = stat, n1 = n_or_n1, n2 = n2_or_df1, one_sample = FALSE, alternative = alternative, omega = omega, r = r),
+        OSTT  = BFF::t_test_BFF(t_stat = stat, n = n_or_n1, one_sample = TRUE, alternative = alternative, omega = omega, r = r),
+        ISTT  = BFF::t_test_BFF(t_stat = stat, n1 = n_or_n1, n2 = n2_or_df1, one_sample = FALSE, alternative = alternative, omega = omega, r = r),
         # Fix upstream Classic `jaspBFF` comma typo (`n = , options[["sampleSize"]]`)
-        BFF::f_test_BFF(
-          f_stat = stat,
-          n      = n_or_n1,
-          df1    = n2_or_df1,
-          df2    = df2,
-          omega  = omega,
-          r      = r
-        )
-      } else if (identical(test_kind, "Chi2")) {
-        BFF::chi2_test_BFF(
-          chi2_stat = stat,
-          n         = n_or_n1,
-          df        = n2_or_df1,
-          omega     = omega,
-          r         = r
-        )
-      } else {
+        ANOVA = BFF::f_test_BFF(f_stat = stat, n = n_or_n1, df1 = n2_or_df1, df2 = df2, omega = omega, r = r),
+        Chi2  = BFF::chi2_test_BFF(chi2_stat = stat, n = n_or_n1, df = n2_or_df1, omega = omega, r = r),
         stop(sprintf("Unsupported test kind: '%s'.", test_kind), call. = FALSE)
-      }
-    },
+      ),
+      single_core = TRUE,
+      null_device = TRUE
+    ),
     warning = function(w) {
       captured_warnings <<- unique(c(captured_warnings, trimws(conditionMessage(w))))
       invokeRestart("muffleWarning")
@@ -200,11 +112,10 @@ bff_single_study_curve_step <- jaspNg::jasp_step(cache = "auto") %jasp%
       omega       = NULL
     )
     fit <- res$fit
-    omega_vec <- as.numeric(fit$BFF$omega)
     log_bf_vec <- as.numeric(fit$BFF$log_bf)
 
     list(
-      omega         = omega_vec,
+      omega         = as.numeric(fit$BFF$omega),
       log_bf        = log_bf_vec,
       log_bf_h1     = as.numeric(fit$log_bf_h1)[1L],
       omega_h1      = as.numeric(fit$omega_h1)[1L],
@@ -262,40 +173,38 @@ bff_single_study_omega_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   }
 
   omega <- study_fits[[1L]]$omega
-  agg_log_bf <- Reduce(`+`, lapply(study_fits, `[[`, "log_bf"))
+  agg_log_bf <- as.numeric(Reduce(`+`, lapply(study_fits, `[[`, "log_bf")))
   fin_idx <- which(is.finite(agg_log_bf))
   if (length(fin_idx) == 0L) {
     max_lbf <- NA_real_
     max_om <- NA_real_
   } else {
     best_i <- fin_idx[which.max(agg_log_bf[fin_idx])]
-    max_lbf <- as.numeric(agg_log_bf[best_i])
-    max_om <- as.numeric(omega[best_i])
+    max_lbf <- agg_log_bf[best_i]
+    max_om <- omega[best_i]
   }
 
-  all_warns <- unique(unlist(lapply(study_fits, `[[`, "warnings"), use.names = FALSE))
   list(
     omega         = omega,
-    log_bf        = as.numeric(agg_log_bf),
+    log_bf        = agg_log_bf,
     log_bf_h1     = max_lbf,
     omega_h1      = max_om,
     r             = study_fits[[1L]]$r,
     n_studies     = as.integer(k),
     has_nonfinite = any(!is.finite(agg_log_bf)),
-    warnings      = all_warns
+    warnings      = unique(unlist(lapply(study_fits, `[[`, "warnings"), use.names = FALSE))
   )
 }
 
 .bff_aggregate_omega <- function(omega_fits, omega_value) {
   lbf_sum <- sum(vapply(omega_fits, function(x) as.numeric(x$log_bf_h1)[1L], numeric(1L)))
-  all_warns <- unique(unlist(lapply(omega_fits, `[[`, "warnings"), use.names = FALSE))
   list(
     log_bf_h1     = as.numeric(lbf_sum),
     omega_h1      = as.numeric(omega_value)[1L],
     r             = omega_fits[[1L]]$r,
     n_studies     = as.integer(length(omega_fits)),
     has_nonfinite = !is.finite(lbf_sum),
-    warnings      = all_warns
+    warnings      = unique(unlist(lapply(omega_fits, `[[`, "warnings"), use.names = FALSE))
   )
 }
 
@@ -305,27 +214,17 @@ bff_single_study_omega_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   above <- which(is.finite(log_bf) & log_bf >= thr)
   if (length(above) == 0L) return(NULL)
 
+  interp_edge <- function(i0, i1) {
+    y0 <- log_bf[i0]
+    y1 <- log_bf[i1]
+    frac <- if (y1 != y0) (thr - y0) / (y1 - y0) else 0.0
+    omega[i0] + frac * (omega[i1] - omega[i0])
+  }
+
   lo_i <- above[1L]
   hi_i <- above[length(above)]
-
-  if (lo_i > 1L && is.finite(log_bf[lo_i - 1L])) {
-    y0 <- log_bf[lo_i - 1L]
-    y1 <- log_bf[lo_i]
-    frac <- if (y1 != y0) (thr - y0) / (y1 - y0) else 0.0
-    lo <- omega[lo_i - 1L] + frac * (omega[lo_i] - omega[lo_i - 1L])
-  } else {
-    lo <- omega[lo_i]
-  }
-
-  if (hi_i < length(omega) && is.finite(log_bf[hi_i + 1L])) {
-    y0 <- log_bf[hi_i]
-    y1 <- log_bf[hi_i + 1L]
-    frac <- if (y1 != y0) (thr - y0) / (y1 - y0) else 0.0
-    hi <- omega[hi_i] + frac * (omega[hi_i + 1L] - omega[hi_i])
-  } else {
-    hi <- omega[hi_i]
-  }
-
+  lo <- if (lo_i > 1L && is.finite(log_bf[lo_i - 1L])) interp_edge(lo_i - 1L, lo_i) else omega[lo_i]
+  hi <- if (hi_i < length(omega) && is.finite(log_bf[hi_i + 1L])) interp_edge(hi_i, hi_i + 1L) else omega[hi_i]
   c(lo = as.numeric(lo), hi = as.numeric(hi))
 }
 
@@ -352,8 +251,7 @@ bff_prior_posterior_step <- jaspNg::jasp_step(cache = "auto") %jasp%
       tau2_ref <- (n_eff_ref * omega_use^2) / (2.0 * r_val)
       sd_prior <- sqrt(tau2_ref / n_eff_ref)
       est_d <- mean(as.numeric(stats_vec) / sqrt(n_eff))
-      half_span <- max(2.5, abs(est_d) + 3.5 * sd_prior + 1.0, omega_use + 3.0 * sd_prior)
-      half_span <- min(half_span, 12.0)
+      half_span <- min(12.0, max(2.5, abs(est_d) + 3.5 * sd_prior + 1.0, omega_use + 3.0 * sd_prior))
 
       grid <- switch(
         alternative,
@@ -390,16 +288,11 @@ bff_prior_posterior_step <- jaspNg::jasp_step(cache = "auto") %jasp%
       n_ref <- mean(as.numeric(n_or_n1_vec))
       k_ref <- mean(as.numeric(n2_or_df1_vec))
       tau2_ref <- (n_ref * omega_use^2) / (k_ref + 2.0 * r_val - 2.0)
-      hi <- max(2.5, omega_use * 2.8 + 0.5)
-      hi <- min(hi, 10.0)
-      grid <- seq(0.0, hi, length.out = 301L)
+      grid <- seq(0.0, min(10.0, max(2.5, omega_use * 2.8 + 0.5)), length.out = 301L)
 
-      shape_p <- 0.5 * k_ref + r_val
-      scale_p <- 2.0 * tau2_ref
-      lam_grid <- n_ref * (grid^2)
       prior_raw <- ifelse(
         grid > 0.0,
-        2.0 * n_ref * grid * stats::dgamma(lam_grid, shape = shape_p, scale = scale_p),
+        2.0 * n_ref * grid * stats::dgamma(n_ref * (grid^2), shape = 0.5 * k_ref + r_val, scale = 2.0 * tau2_ref),
         0.0
       )
       prior_raw[!is.finite(prior_raw) | prior_raw < 0.0] <- 0.0
@@ -436,8 +329,7 @@ bff_prior_posterior_step <- jaspNg::jasp_step(cache = "auto") %jasp%
     log_unnorm <- ifelse(prior_dens > 0.0 & is.finite(log_lik), log(prior_dens) + log_lik, -Inf)
     fin_lu <- is.finite(log_unnorm)
     if (any(fin_lu)) {
-      mx <- max(log_unnorm[fin_lu])
-      post_unnorm <- ifelse(fin_lu, exp(log_unnorm - mx), 0.0)
+      post_unnorm <- jaspBayesNg::jb_safe_exp(log_unnorm - max(log_unnorm[fin_lu]))
       q_area <- trap_area(post_unnorm)
       post_dens <- if (is.finite(q_area) && q_area > 0.0) post_unnorm / q_area else prior_dens
     } else {
