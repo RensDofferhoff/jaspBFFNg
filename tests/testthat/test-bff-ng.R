@@ -239,8 +239,25 @@ testthat::test_that("Layer 1: Classic regression one-sample Z-test and all 6 ana
     list(
       fn    = jaspBFFNg::bffChi2,
       opts  = list(chi2Statistic = 10.5, sampleSize = 80L, degreesOfFreedom = 3L),
-      ref   = BFF::chi2_test_BFF(chi2_stat = 10.5, n = 80, df = 3, r = 1),
-      ref_o = BFF::chi2_test_BFF(chi2_stat = 10.5, n = 80, df = 3, r = 1, omega = 0.5)
+      # Exact Johnson et al. (2023) closed-form for r = 1:
+      # tau2(w) = n * w^2 / df; BF10 = (1+tau2)^(-df/2-1) * (1 + tau2*h/(df*(1+tau2))) * exp(tau2*h/(2*(1+tau2)))
+      ref   = {
+        om_s <- seq(0.01, 3, by = 0.01)
+        lbf_s <- vapply(om_s, function(w) {
+          t2 <- 80 * w^2 / 3
+          a <- t2 / (1 + t2)
+          -(3 / 2 + 1) * log1p(t2) + 0.5 * a * 10.5 + log1p(a * 10.5 / 3)
+        }, numeric(1L))
+        lbf_all <- c(0, lbf_s)
+        om_all <- c(0, om_s)
+        i_max <- which.max(lbf_all)
+        list(log_bf_h1 = lbf_all[i_max], omega_h1 = om_all[i_max])
+      },
+      ref_o = {
+        t2 <- 80 * 0.5^2 / 3
+        a <- t2 / (1 + t2)
+        list(log_bf_h1 = -(3 / 2 + 1) * log1p(t2) + 0.5 * a * 10.5 + log1p(a * 10.5 / 3), omega_h1 = 0.5)
+      }
     )
   )
 
@@ -369,8 +386,15 @@ testthat::test_that("Layer 1: Directional hypotheses, fractional r > 1, and prio
     ),
     expect_legend = TRUE
   )
-  ref_c <- BFF::chi2_test_BFF(chi2_stat = 8.5, n = 100, df = 2, r = 2.5)
-  testthat::expect_equal(r_c$table("summaryTable")$rows[[1L]]$bf, ref_c$log_bf_h1, tolerance = 1e-11)
+  # Independent quadrature oracle at reported omega_h1 (r = 2.5, df = 2, n = 100, chi2 = 8.5)
+  om_c <- r_c$table("summaryTable")$rows[[1L]]$priorMode
+  tau2_c <- (100 * om_c^2) / (2 + 2 * 2.5 - 2)
+  q_c <- stats::integrate(
+    function(lam) stats::dchisq(8.5, df = 2, ncp = lam) * stats::dgamma(lam, shape = 1 + 2.5, scale = 2 * tau2_c),
+    lower = 0, upper = Inf, rel.tol = 1e-11
+  )$value / stats::dchisq(8.5, df = 2)
+  testthat::expect_equal(om_c, 0.22, tolerance = 1e-12)
+  testthat::expect_equal(r_c$table("summaryTable")$rows[[1L]]$bf, log(q_c), tolerance = 1e-8)
 })
 
 testthat::test_that("Layer 1: Multi-study aggregation across all 6 analyses matches exact BFF log-BF sums", {
@@ -466,7 +490,7 @@ testthat::test_that("Layer 1: Multi-study aggregation across all 6 analyses matc
   f_sum <- f1$BFF$log_bf + f2$BFF$log_bf
   testthat::expect_equal(rf_m$table("summaryTable")$rows[[1L]]$bf, max(f_sum), tolerance = 1e-12)
 
-  # 6. Chi2 multi-study (scalar df recycled) vs direct BFF::chi2_test_BFF() vector call
+  # 6. Chi2 multi-study (scalar df recycled) vs exact sum of Johnson (2023) log-BF curves
   rc_m <- .bff_run_and_record(
     jaspBFFNg::bffChi2,
     options = list(
@@ -478,9 +502,108 @@ testthat::test_that("Layer 1: Multi-study aggregation across all 6 analyses matc
     ),
     expect_legend = TRUE
   )
-  ref_cm <- BFF::chi2_test_BFF(chi2_stat = c(6.5, 8.5), n = c(80, 100), df = 2)
-  testthat::expect_equal(rc_m$table("summaryTable")$rows[[1L]]$bf, ref_cm$log_bf_h1, tolerance = 1e-12)
-  testthat::expect_equal(rc_m$table("summaryTable")$rows[[1L]]$priorMode, ref_cm$omega_h1, tolerance = 1e-12)
+  om_grid <- c(0, seq(0.01, 3, by = 0.01))
+  chi2_lbf_r1 <- function(h, n, df, om) {
+    if (om == 0) return(0)
+    t2 <- n * om^2 / df
+    a <- t2 / (1 + t2)
+    -(df / 2 + 1) * log1p(t2) + 0.5 * a * h + log1p(a * h / df)
+  }
+  c_sum <- vapply(om_grid, function(w) chi2_lbf_r1(6.5, 80, 2, w) + chi2_lbf_r1(8.5, 100, 2, w), numeric(1L))
+  testthat::expect_equal(rc_m$table("summaryTable")$rows[[1L]]$bf, max(c_sum), tolerance = 1e-12)
+  testthat::expect_equal(rc_m$table("summaryTable")$rows[[1L]]$priorMode, om_grid[which.max(c_sum)], tolerance = 1e-12)
+})
+
+testthat::test_that("Regression: Chi2 bypasses CRAN BFF 5.0.0 bugs (1 + tau2^2 and extra k) & matches Johnson (2023) + quadrature", {
+  quad_chi2_bf10 <- function(h, df, tau2, r) {
+    shape <- 0.5 * df + r
+    scale <- 2.0 * tau2
+    hi <- stats::qgamma(1 - 1e-13, shape = shape, scale = scale)
+    num <- stats::integrate(
+      function(lam) stats::dchisq(h, df = df, ncp = lam) * stats::dgamma(lam, shape = shape, scale = scale),
+      lower = 0, upper = hi, rel.tol = 1e-11
+    )$value
+    num / stats::dchisq(h, df = df)
+  }
+
+  # 1. 3-way scenario `chi2_default_bf10_mode_plot`: chi2=10.5, n=80, df=3, r=1, omega=0.5
+  # CRAN BFF 5.0.0 returned BF10(0.5) = 0.00075517 (3,161x wrong!) and max=8.1784 at w=0.09.
+  r_s1 <- .bff_run_and_record(
+    jaspBFFNg::bffChi2,
+    options = list(
+      chi2Statistic                 = 10.5,
+      sampleSize                    = 80L,
+      degreesOfFreedom              = 3L,
+      priorDispersionR              = 1.0,
+      bayesFactorType               = "BF10",
+      bayesFactorWithPriorMode      = TRUE,
+      bayesFactorWithPriorModeValue = 0.5,
+      plotBayesFactorFunction       = TRUE
+    ),
+    expect_legend = TRUE
+  )
+  s1_sum <- r_s1$table("summaryTable")$rows[[1L]]
+  s1_om  <- r_s1$table("omegaTable")$rows[[1L]]
+  testthat::expect_equal(s1_sum$bf, 7.323828364421007, tolerance = 1e-10)
+  testthat::expect_equal(s1_sum$priorMode, 0.24, tolerance = 1e-12)
+  testthat::expect_equal(s1_om$bf, 2.3871921684417026, tolerance = 1e-10)
+  testthat::expect_equal(s1_om$bf, quad_chi2_bf10(10.5, 3, 80 * 0.5^2 / 3, 1.0), tolerance = 1e-8)
+
+  # 2. 3-way scenario `chi2_johnson2023_logbf10_r25`: chi2=12.646, n=707, df=6, r=2.5
+  # CRAN BFF 5.0.0 returned log(max BF10) = 1.6528 at w=0.03 instead of 1.1534 at w=0.09.
+  r_s2 <- .bff_run_and_record(
+    jaspBFFNg::bffChi2,
+    options = list(
+      chi2Statistic                 = 12.646,
+      sampleSize                    = 707L,
+      degreesOfFreedom              = 6L,
+      priorDispersionR              = 2.5,
+      bayesFactorType               = "LogBF10",
+      bayesFactorWithPriorMode      = TRUE,
+      bayesFactorWithPriorModeValue = 0.15,
+      plotBayesFactorFunction       = TRUE
+    ),
+    expect_legend = TRUE
+  )
+  s2_sum <- r_s2$table("summaryTable")$rows[[1L]]
+  s2_om  <- r_s2$table("omegaTable")$rows[[1L]]
+  testthat::expect_equal(s2_sum$bf, 1.153405611472198, tolerance = 1e-10)
+  testthat::expect_equal(s2_sum$priorMode, 0.09, tolerance = 1e-12)
+  testthat::expect_equal(exp(s2_sum$bf), quad_chi2_bf10(12.646, 6, 707 * 0.09^2 / (6 + 2 * 2.5 - 2), 2.5), tolerance = 1e-7)
+  testthat::expect_equal(exp(s2_om$bf), quad_chi2_bf10(12.646, 6, 707 * 0.15^2 / (6 + 2 * 2.5 - 2), 2.5), tolerance = 1e-7)
+
+  # 3. Published Johnson et al. (2023) PNAS Fig. 2/3 benchmark: chi2=12.6462, n=707, df=6, r=1
+  # Published max BF10 = 3.07 at RMSES = 0.035 (Cohen's w = sqrt(6) * 0.035 = 0.0857).
+  fit_j23 <- jaspBFFNg:::.bff_chi2_test_bff(
+    chi2_stat = 12.6462, n = 707, df = 6, r = 1.0,
+    omega_sequence = seq(0.01, 0.30, length.out = 291L)
+  )
+  testthat::expect_lt(abs(exp(fit_j23$log_bf_h1) - 3.07), 0.005)
+  testthat::expect_lt(abs(fit_j23$omega_h1 / sqrt(6) - 0.035), 0.001)
+
+  # 4. Quadrature parity across integer (r=1, 2, 3) & fractional (r=1.5, 3.25) and chi2=0 limit
+  for (r_val in c(1.0, 1.5, 2.0, 3.0, 3.25)) {
+    tau2_test <- 0.9
+    lbf_got <- jaspBFFNg:::.bff_log_bf10_chi2_single(12.65, df = 6, tau2 = tau2_test, r = r_val)
+    testthat::expect_equal(exp(lbf_got), quad_chi2_bf10(12.65, 6, tau2_test, r_val), tolerance = 1e-7)
+    lbf_zero <- jaspBFFNg:::.bff_log_bf10_chi2_single(0.0, df = 4, tau2 = tau2_test, r = r_val)
+    testthat::expect_equal(lbf_zero, -(2.0 + r_val) * log1p(tau2_test), tolerance = 1e-13)
+  }
+
+  # 5. Overflow-free log-space evaluation on extreme chi2=2000 (where linear 1F1 overflows Inf)
+  r_ext <- .bff_run_and_record(
+    jaspBFFNg::bffChi2,
+    options = list(
+      chi2Statistic           = 2000.0,
+      sampleSize              = 5000L,
+      degreesOfFreedom        = 5L,
+      priorDispersionR        = 2.5,
+      bayesFactorType         = "LogBF10",
+      plotBayesFactorFunction = FALSE
+    )
+  )
+  testthat::expect_true(is.finite(r_ext$table("summaryTable")$rows[[1L]]$bf))
+  testthat::expect_gt(r_ext$table("summaryTable")$rows[[1L]]$bf, 500.0)
 })
 
 # =============================================================================
