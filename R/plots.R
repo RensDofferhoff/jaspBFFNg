@@ -34,28 +34,83 @@
   out
 }
 
-.bff_axis_ticks <- function(y_min, y_max) {
+.bff_nice_int_log_ticks <- function(y_lo, y_hi) {
+  lo <- min(as.numeric(y_lo), 0.0)
+  hi <- max(as.numeric(y_hi), 0.0)
+  span <- max(hi - lo, 2.0)
+  raw_step <- max(span / 5.0, 1.0)
+  mag <- 10.0^floor(log10(raw_step))
+  step <- 10.0 * mag
+  for (mult in c(1.0, 2.0, 5.0, 10.0)) {
+    cand <- mult * mag
+    if (cand >= raw_step - 1e-12) {
+      step <- cand
+      break
+    }
+  }
+  pad <- 0.04 * span
+  k_lo <- if (lo < 0.0) as.integer(floor((lo - pad) / step)) else 0L
+  k_hi <- if (hi > 0.0) as.integer(ceiling((hi + pad) / step)) else 0L
+  if (k_lo == 0L && k_hi == 0L) {
+    k_lo <- -1L
+    k_hi <- 1L
+  }
+  vals <- as.numeric(seq.int(k_lo, k_hi) * step)
+  list(dom_lo = vals[1L], dom_hi = vals[length(vals)], values = vals)
+}
+
+.bff_axis_domain_and_ticks <- function(raw_y_lo, raw_y_hi) {
   cand_pos <- log(c(1 / 100, 1 / 30, 1 / 10, 1 / 3, 1, 3, 10, 30, 100))
   cand_lbl <- c("1/100", "1/30", "1/10", "1/3", "1", "3", "10", "30", "100")
 
-  lo <- min(y_min, 0.0)
-  hi <- max(y_max, 0.0)
-  if (lo < log(1 / 100) - 1.5 || hi > log(100) + 1.5 || (hi - lo) > 14.0) {
-    vals <- sort(unique(c(round(seq(lo, hi, length.out = 7L), 2L), 0.0)))
-    return(list(values = vals, label_expr = NULL))
+  lo <- min(as.numeric(raw_y_lo), 0.0)
+  hi <- max(as.numeric(raw_y_hi), 0.0)
+  if (lo < log(1 / 100) - 0.5 || hi > log(100) + 0.5) {
+    tk <- .bff_nice_int_log_ticks(lo, hi)
+    return(list(dom_lo = tk$dom_lo, dom_hi = tk$dom_hi, values = tk$values, label_expr = NULL))
   }
 
-  vals <- cand_pos[cand_pos >= (lo - 0.15) & cand_pos <= (hi + 0.15)]
-  if (!any(abs(vals) < 1e-12)) vals <- sort(c(vals, 0.0))
-  parts <- sprintf("abs(datum.value - %.6f) < 0.02 ? '%s'", cand_pos, cand_lbl)
+  lo_target <- if (lo < -0.02) lo - 0.12 else log(1 / 3)
+  hi_target <- if (hi >  0.02) hi + 0.12 else log(3)
+  le_idx <- which(cand_pos <= lo_target + 1e-12)
+  dom_lo <- if (length(le_idx) > 0L) cand_pos[max(le_idx)] else cand_pos[1L]
+  if (lo < dom_lo) dom_lo <- lo - 0.2
+  ge_idx <- which(cand_pos >= hi_target - 1e-12)
+  dom_hi <- if (length(ge_idx) > 0L) cand_pos[min(ge_idx)] else cand_pos[length(cand_pos)]
+  if (hi > dom_hi) dom_hi <- hi + 0.2
+
+  keep <- cand_pos >= (dom_lo - 1e-12) & cand_pos <= (dom_hi + 1e-12)
+  vals <- cand_pos[keep]
+  lbls <- cand_lbl[keep]
+  if (!any(abs(vals) < 1e-12)) {
+    ord <- order(c(vals, 0.0))
+    vals <- c(vals, 0.0)[ord]
+    lbls <- c(lbls, "1")[ord]
+  }
+  parts <- sprintf("abs(datum.value - %.6f) < 0.02 ? '%s'", vals, lbls)
   expr <- paste0(paste(parts, collapse = " : "), " : format(exp(datum.value), '.2g')")
-  list(values = as.numeric(vals), label_expr = expr)
+  list(dom_lo = as.numeric(dom_lo), dom_hi = as.numeric(dom_hi), values = as.numeric(vals), label_expr = expr)
 }
 
-.bff_evidence_band_layers <- function(x_max, y_min, y_max, plot_bf_type, hypothesis, x_enc, y_enc) {
+.bff_resolve_x_plot_max <- function(xs, max_omega, user_omega = NULL) {
+  x_avail_max <- max(xs)
+  need <- 1.0
+  if (is.finite(max_omega) && max_omega > 1.0) {
+    need <- max(need, max_omega * 1.15)
+  }
+  if (!is.null(user_omega) && is.finite(user_omega) && user_omega > 1.0) {
+    need <- max(need, user_omega * 1.10)
+  }
+  if (need <= 1.0) {
+    return(if (x_avail_max < 1.0) x_avail_max else 1.0)
+  }
+  rounded <- 0.5 * ceiling(need / 0.5)
+  u_cap <- if (!is.null(user_omega) && is.finite(user_omega)) as.numeric(user_omega) else 0.0
+  min(rounded, max(x_avail_max, u_cap))
+}
+
+.bff_evidence_band_layers <- function(y_min, y_max, plot_bf_type, hypothesis, y_enc, height = 340L) {
   is_bf01 <- identical(plot_bf_type, "BF01")
-  # jg_jeffreys_thresholds_df("LogBF10") returns symmetric log-scale rules and H1/H0 band midpoints.
-  # For BF01 (plotted y = -log(BF10) = log(BF01)), query on [-y_max, -y_min] and negate y.
   th <- jaspGraphsNg::jg_jeffreys_thresholds_df(
     y_min      = if (is_bf01) -y_max else y_min,
     y_max      = if (is_bf01) -y_min else y_max,
@@ -63,10 +118,9 @@
     hypothesis = hypothesis
   )
   rules_df <- th$rules
-  lbl_df <- th$labels
-  if (is_bf01) {
-    if (nrow(rules_df) > 0L) rules_df$y <- -rules_df$y
-    if (nrow(lbl_df) > 0L) lbl_df$y <- -lbl_df$y
+  if (is_bf01 && nrow(rules_df) > 0L) rules_df$y <- -rules_df$y
+  if (nrow(rules_df) > 0L) {
+    rules_df <- rules_df[rules_df$y >= (y_min - 1e-12) & rules_df$y <= (y_max + 1e-12), , drop = FALSE]
   }
 
   under <- list()
@@ -85,12 +139,42 @@
     }
   }
 
+  h1_lbl <- switch(hypothesis, greater = "H\u208a", less = "H\u208b", "H\u2081")
+  h0_lbl <- "H\u2080"
+  top_dir <- if (is_bf01) h0_lbl else h1_lbl
+  bot_dir <- if (is_bf01) h1_lbl else h0_lbl
+
+  band_lo <- c(0.0, log(3), log(10), log(30), log(100))
+  band_hi <- c(log(3), log(10), log(30), log(100), max(y_max, log(100) + 1.0))
+  band_nm <- c("Anecdotal", "Moderate", "Strong", "Very strong", "Extreme")
+  y_span  <- max(y_max - y_min, 1e-9)
+
+  lbl_y <- numeric(0)
+  lbl_t <- character(0)
+  for (i in seq_along(band_nm)) {
+    v_lo <- max(band_lo[i], y_min)
+    v_hi <- min(band_hi[i], y_max)
+    if (v_hi > v_lo && ((v_hi - v_lo) / y_span) * as.numeric(height) >= 13.0) {
+      lbl_y <- c(lbl_y, 0.5 * (v_lo + v_hi))
+      lbl_t <- c(lbl_t, sprintf("%s (%s)", band_nm[i], top_dir))
+    }
+    n_lo <- if (identical(band_nm[i], "Extreme")) min(y_min, -log(100) - 1.0) else -band_hi[i]
+    n_hi <- -band_lo[i]
+    vn_lo <- max(n_lo, y_min)
+    vn_hi <- min(n_hi, y_max)
+    if (vn_hi > vn_lo && ((vn_hi - vn_lo) / y_span) * as.numeric(height) >= 13.0) {
+      lbl_y <- c(lbl_y, 0.5 * (vn_lo + vn_hi))
+      lbl_t <- c(lbl_t, sprintf("%s (%s)", band_nm[i], bot_dir))
+    }
+  }
+
   over <- list()
-  if (nrow(lbl_df) > 0L) {
-    lbl_df$omega <- rep(as.numeric(x_max), nrow(lbl_df))
+  if (length(lbl_y) > 0L) {
+    lbl_df <- data.frame(y = lbl_y, evidence = lbl_t, stringsAsFactors = FALSE)
+    # Anchor evidence labels outside the right edge of the plot frame so they never collide with the curve.
     over[[1L]] <- jaspGraphsNg::vl_chart(lbl_df) |>
-      jaspGraphsNg::vl_mark_text(align = "right", dx = -4, fontSize = 9.5, opacity = 0.65, clip = TRUE) |>
-      jaspGraphsNg::vl_encode(x = x_enc, y = y_enc, text = jaspGraphsNg::vl_text("evidence"))
+      jaspGraphsNg::vl_mark_text(align = "left", dx = 8, baseline = "middle", fontSize = 10, opacity = 0.78) |>
+      jaspGraphsNg::vl_encode(x = jaspGraphsNg::vl_value("width"), y = y_enc, text = jaspGraphsNg::vl_text("evidence"))
   }
 
   list(under = under, over = over)
@@ -121,10 +205,29 @@ bff_plot_curve <- function(omega,
   w_num <- as.numeric(omega)
   l_num <- as.numeric(log_bf10)
   fin <- is.finite(w_num) & is.finite(l_num)
-  xs <- w_num[fin]
-  ys <- sign_mult * l_num[fin]
-  if (length(xs) < 2L) {
+  xs_raw <- w_num[fin]
+  ys_raw <- sign_mult * l_num[fin]
+  if (length(xs_raw) < 2L) {
     stop("Not enough finite Bayes factor values to plot the BFF curve.", call. = FALSE)
+  }
+
+  if (xs_raw[1L] > 0.0 && xs_raw[1L] <= 0.05) {
+    xs_raw <- c(0.0, xs_raw)
+    ys_raw <- c(0.0, ys_raw)
+  }
+
+  x_plot_max <- .bff_resolve_x_plot_max(
+    xs_raw,
+    max_omega  = as.numeric(max_omega)[1L],
+    user_omega = if (!is.null(user_omega)) as.numeric(user_omega)[1L] else NULL
+  )
+  keep_x <- xs_raw <= (x_plot_max + 1e-9)
+  if (sum(keep_x) >= 2L) {
+    xs <- xs_raw[keep_x]
+    ys <- ys_raw[keep_x]
+  } else {
+    xs <- xs_raw
+    ys <- ys_raw
   }
 
   bf_strs <- .bff_format_bf_labels(ys)
@@ -140,7 +243,7 @@ bff_plot_curve <- function(omega,
       sc <- study_curves[[idx]]
       sw <- as.numeric(sc$omega)
       sl <- as.numeric(sc$log_bf)
-      sfin <- is.finite(sw) & is.finite(sl)
+      sfin <- is.finite(sw) & is.finite(sl) & (sw <= (x_plot_max + 1e-9))
       if (sum(sfin) < 2L) next
       sx <- sw[sfin]
       sy <- sign_mult * sl[sfin]
@@ -187,15 +290,14 @@ bff_plot_curve <- function(omega,
     x_vals_all <- c(x_vals_all, m_omega)
   }
 
-  x_min <- min(x_vals_all)
-  x_max <- max(x_vals_all)
+  x_min <- if (min(x_vals_all) <= 0.05) 0.0 else min(x_vals_all)
+  x_max <- max(max(x_vals_all), x_plot_max)
   raw_y_lo <- min(min(y_vals_all), 0.0)
   raw_y_hi <- max(max(y_vals_all), 0.0)
-  pad <- max(0.35, 0.08 * (raw_y_hi - raw_y_lo))
-  y_lo <- raw_y_lo - pad
-  y_hi <- raw_y_hi + pad
+  ticks <- .bff_axis_domain_and_ticks(raw_y_lo, raw_y_hi)
+  y_lo <- ticks$dom_lo
+  y_hi <- ticks$dom_hi
 
-  ticks <- .bff_axis_ticks(y_lo, y_hi)
   if (!is.null(ticks$label_expr)) {
     y_axis <- jaspGraphsNg::vl_axis(values = ticks$values, labelExpr = ticks$label_expr)
     y_title <- bf_sym
@@ -205,15 +307,15 @@ bff_plot_curve <- function(omega,
   }
 
   x_title <- sprintf("Prior mode (%s)", effect_size_label)
-  x_enc <- jaspGraphsNg::vl_q("omega", title = x_title, scale = jaspGraphsNg::vl_scale(domain = c(x_min, x_max), zero = FALSE))
-  y_enc <- jaspGraphsNg::vl_q("y", title = y_title, scale = jaspGraphsNg::vl_scale(domain = c(y_lo, y_hi), zero = FALSE), axis = y_axis)
+  x_enc <- jaspGraphsNg::vl_q("omega", title = x_title, scale = jaspGraphsNg::vl_scale(domain = c(x_min, x_max), zero = FALSE, nice = FALSE))
+  y_enc <- jaspGraphsNg::vl_q("y", title = y_title, scale = jaspGraphsNg::vl_scale(domain = c(y_lo, y_hi), zero = FALSE, nice = FALSE), axis = y_axis)
   base_tt <- list(
     jaspGraphsNg::vl_tooltip("omega:Q", format = ".3f", title = x_title),
     jaspGraphsNg::vl_tooltip("bf_text:N", title = bf_sym),
     jaspGraphsNg::vl_tooltip("y:Q", format = ".3f", title = sprintf("log(%s)", bf_sym))
   )
 
-  bands <- .bff_evidence_band_layers(x_max, y_lo, y_hi, plot_bf_type, hypothesis, x_enc, y_enc)
+  bands <- .bff_evidence_band_layers(y_lo, y_hi, plot_bf_type, hypothesis, y_enc, height = as.integer(height))
   layers <- bands$under
   has_markers <- length(m_label) > 0L
   marker_leg <- jaspGraphsNg::vl_legend(orient = "top", direction = "vertical", labelLimit = 360L)

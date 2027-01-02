@@ -604,6 +604,46 @@ testthat::test_that("Regression: Chi2 bypasses CRAN BFF 5.0.0 bugs (1 + tau2^2 a
   )
   testthat::expect_true(is.finite(r_ext$table("summaryTable")$rows[[1L]]$bf))
   testthat::expect_gt(r_ext$table("summaryTable")$rows[[1L]]$bf, 500.0)
+
+  # 6. Plot layout: Classic [0, 1] x-domain by default, clean ticks, right-margin non-colliding evidence labels
+  p_s1 <- .bff_collect_plots(r_s1$document$nodes)[[1L]]$spec
+  l_s1 <- Filter(function(ly) identical(ly$mark$type, "line"), p_s1$layer)[[1L]]
+  t_s1 <- Filter(function(ly) identical(ly$mark$type, "text"), p_s1$layer)[[1L]]
+  testthat::expect_equal(as.numeric(l_s1$encoding$x$scale$domain), c(0.0, 1.0), tolerance = 1e-12)
+  testthat::expect_identical(l_s1$encoding$y$title, "BF\u2081\u2080")
+  testthat::expect_false(is.null(l_s1$encoding$y$axis$labelExpr))
+  testthat::expect_identical(t_s1$encoding$x$value, "width")
+  testthat::expect_identical(t_s1$mark$align, "left")
+  testthat::expect_gt(t_s1$mark$dx, 0)
+  testthat::expect_null(t_s1$mark$clip)
+
+  p_s2 <- .bff_collect_plots(r_s2$document$nodes)[[1L]]$spec
+  l_s2 <- Filter(function(ly) identical(ly$mark$type, "line"), p_s2$layer)[[1L]]
+  testthat::expect_equal(as.numeric(l_s2$encoding$x$scale$domain), c(0.0, 1.0), tolerance = 1e-12)
+  testthat::expect_identical(l_s2$encoding$y$title, "log(BF\u2081\u2080)")
+  ticks_s2 <- as.numeric(l_s2$encoding$y$axis$values)
+  testthat::expect_true(all(abs(ticks_s2 - round(ticks_s2)) < 1e-9))
+  testthat::expect_true(any(abs(ticks_s2) < 1e-9))
+
+  # 7. User prior mode > 1.0 expands x-domain cleanly beyond 1.0
+  r_wide <- .bff_run_and_record(
+    jaspBFFNg::bffChi2,
+    options = list(
+      chi2Statistic                 = 10.5,
+      sampleSize                    = 80L,
+      degreesOfFreedom              = 3L,
+      bayesFactorType               = "BF10",
+      bayesFactorWithPriorMode      = TRUE,
+      bayesFactorWithPriorModeValue = 1.8,
+      plotBayesFactorFunction       = TRUE
+    ),
+    expect_legend = TRUE
+  )
+  p_w <- .bff_collect_plots(r_wide$document$nodes)[[1L]]$spec
+  l_w <- Filter(function(ly) identical(ly$mark$type, "line"), p_w$layer)[[1L]]
+  dom_w <- as.numeric(l_w$encoding$x$scale$domain)
+  testthat::expect_equal(dom_w[1L], 0.0, tolerance = 1e-12)
+  testthat::expect_gte(dom_w[2L], 1.8)
 })
 
 # =============================================================================
